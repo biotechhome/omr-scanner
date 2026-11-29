@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="description" content="OMR উত্তরপত্র মোবাইল ক্যামেরায় মূল্যায়ন">
+<title>OMR স্ক্যানার</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <button class="icon-btn" id="backBtn" aria-label="পেছনে" hidden>←</button>
+  <h1 id="title">OMR স্ক্যানার</h1>
+  <button class="icon-btn" id="menuBtn" aria-label="মেনু">⋮</button>
+</header>
+<main id="view"></main>
+
+<!-- live scanner -->
+<section id="scanner" hidden>
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+  <div class="scan-top">
+    <button class="round-btn" id="scanClose" aria-label="বন্ধ">✕</button>
+    <div class="scan-title"><b id="scanExam"></b><span id="scanCount"></span></div>
+    <button class="round-btn" id="torchBtn" aria-label="ফ্ল্যাশ" hidden>⚡</button>
+  </div>
+  <div class="scan-guide" id="scanGuide"></div>
+  <div class="scan-status" id="scanStatus">ক্যামেরা চালু হচ্ছে…</div>
+  <div class="scan-card" id="scanCard" hidden></div>
+</section>
+
+<div id="modal" class="modal" hidden><div class="sheet" id="modalBody"></div></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="template.js"></script>
+<script src="db.js"></script>
+<script src="export.js"></script>
+<script src="scanner.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
