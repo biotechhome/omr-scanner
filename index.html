@@ -9,6 +9,20 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<script>
+/* Phone opened in "Desktop site" mode: the page is laid out ~980px wide and looks tiny.
+   Scale it back to the phone's real width so it looks like an app. */
+(function () {
+  function fit() {
+    var touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+    var real = Math.min(screen.width || 0, screen.height || 0) ? (window.matchMedia('(orientation: portrait)').matches ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height)) : 0;
+    var w = window.innerWidth;
+    var z = (touch && real && real < 900 && w > real * 1.25) ? w / real : 1;
+    var de = document.documentElement; de.style.zoom = z === 1 ? '' : z.toFixed(4); de.style.width = z === 1 ? '' : (w / z).toFixed(1) + 'px'; de.style.overflowX = z === 1 ? '' : 'hidden';
+  }
+  fit(); window.addEventListener('resize', fit); window.addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+})();
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
