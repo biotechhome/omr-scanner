@@ -252,7 +252,17 @@ const App = (() => {
 
   // ---------- reading pipeline (camera and images share this) ----------
   function sheetJpeg(o) { return imageDataToCanvas(o).toDataURL('image/jpeg', 0.72); }
-  let lastSig = '', lastAt = 0;
+  let lastSig = '', lastAt = 0, lastUndo = null;
+  // undo the last camera save (button on the result card)
+  async function undoLast() {
+    const u = lastUndo; lastUndo = null; if (!u) return;
+    const results = cache.examId === u.e.id ? cache.results : [];
+    const i = results.findIndex(x => x.id === u.rec.id); if (i >= 0) results.splice(i, 1);
+    if (u.old) { await DB.putResult(u.old); results.push(u.old); } else await DB.delResult(u.rec.id);
+    lastSig = ''; Scanner.rearm(); Scanner.showCard('<div>বাতিল হয়েছে ↩</div><div class="muted">খাতাটি আবার ঠিকমতো ক্যামেরায় ধরুন</div>', 'warn', 2200);
+    const c = document.getElementById('scanCount'); if (c) c.textContent = 'স্ক্যান হয়েছে: ' + results.length;
+  }
+  document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('[data-undo]')) undoLast(); });
 
   async function askMissing(e, rec, need, res) {
     const ident = res.ident ? imageDataToCanvas(res.ident).toDataURL('image/jpeg', 0.85) : '';
@@ -285,6 +295,9 @@ const App = (() => {
       const b = openModal(`<h2>⚠️ এই রোল আগেই স্ক্যান হয়েছে</h2>
         <p>রোল <b>${esc(rec.roll)}</b> • ${esc(rec.cls)} • ${esc(GROUP_BN[rec.group] || rec.group)}</p>
         <div class="row"><span class="badge">আগের নম্বর: ${so.noKey ? '–' : fmt(so.marks)}</span><span class="badge">এখনকার নম্বর: ${sn.noKey ? '–' : fmt(sn.marks)}</span></div>
+        ${(() => { const d = []; for (let q = 0; q < e.qcount; q++) if ((old.answers[q] || '') !== (rec.answers[q] || '')) d.push(`প্রশ্ন ${q + 1}: ${old.answers[q] === '*' ? 'একাধিক' : old.answers[q] || 'ফাঁকা'} → ${rec.answers[q] === '*' ? 'একাধিক' : rec.answers[q] || 'ফাঁকা'}`);
+           if (old.set !== rec.set && e.sets > 1) d.push(`সেট: ${old.set || '–'} → ${rec.set || '–'}`);
+           return d.length ? `<p class="muted" style="margin:10px 0 0">যেখানে আলাদা:<br>${d.slice(0, 8).map(esc).join('<br>')}${d.length > 8 ? '<br>…আরও ' + (d.length - 8) + 'টি' : ''}</p>` : ''; })()}
         <div class="row" style="margin-top:14px"><button class="btn" id="dKeep" style="flex:1">বাদ দিন (আগেরটা থাকবে)</button><button class="btn pri" id="dRep" style="flex:1">নতুনটা রাখুন</button></div>`);
       b.querySelector('#dKeep').onclick = () => { delete $('#modal').dataset.lock; closeModal(); done(false); };
       b.querySelector('#dRep').onclick = () => { delete $('#modal').dataset.lock; closeModal(); done(true); };
@@ -308,6 +321,10 @@ const App = (() => {
     }
     const results = cache.examId === e.id ? cache.results : (cache = { examId: e.id, results: await DB.results(e.id) }).results;
     const old = results.find(x => x.roll === rec.roll && x.cls === rec.cls && x.group === rec.group);
+    if (old && old.answers.join(',') === rec.answers.join(',') && (e.sets === 1 || old.set === rec.set)) {
+      // the same sheet shown again: nothing changed, no question needed
+      return { ignored: true, card: `<div>রোল <b>${esc(rec.roll)}</b> আগেই নেওয়া হয়েছে</div><div class="muted">আবার পড়ে একই ফল পাওয়া গেছে ✓</div>`, cls: 'good', ms: 2200 };
+    }
     if (old) {
       const rep = await askDuplicate(e, old, rec);
       if (!rep) return { card: `রোল ${esc(rec.roll)} — আগেরটাই রাখা হয়েছে`, cls: 'warn' };
@@ -315,12 +332,14 @@ const App = (() => {
     }
     rec.img = res.sheet ? sheetJpeg(res.sheet) : '';
     await DB.putResult(rec); results.push(rec);
+    lastUndo = { e, rec, old: old || null, at: Date.now() };
     const s = score(e, rec);
     return {
       card: `<div>রোল <b>${esc(rec.roll)}</b> • ${esc(rec.cls)} • ${esc(GROUP_BN[rec.group] || rec.group)}${e.sets > 1 ? ' • সেট ' + esc(rec.set) : ''}</div>
         <div class="big">${s.noKey ? '✓ সংরক্ষিত' : fmt(s.marks) + ' / ' + fmt(s.full)}</div>
-        <div class="muted">সঠিক ${s.correct} • ভুল ${s.wrong + s.multi} • ফাঁকা ${s.blank}</div>${rec.notes.length ? `<div class="muted">${esc(rec.notes.join('; '))}</div>` : ''}`,
-      cls: 'good'
+        <div class="muted">সঠিক ${s.correct} • ভুল ${s.wrong + s.multi} • ফাঁকা ${s.blank}</div>${rec.notes.length ? `<div class="muted">${esc(rec.notes.join('; '))}</div>` : ''}
+        ${fromCamera ? '<button class="btn undo-btn" data-undo="1">↩ ভুল হলে বাতিল করুন</button>' : ''}`,
+      cls: 'good', ms: 4500
     };
   }
 

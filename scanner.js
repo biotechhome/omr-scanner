@@ -27,7 +27,24 @@ function imageDataToCanvas(o) {
 const Scanner = (() => {
   const el = (id) => document.getElementById(id);
   let stream = null, running = false, opts = null, busy = false, track = null, torch = false;
-  let hist = [], pendSig = '', cooldownUntil = 0, lostSince = 0, needLost = false, cardTimer = null;
+  let hist = [], cooldownUntil = 0, lostSince = 0, needLost = false, cardTimer = null, acceptedPts = null;
+  // ---- steady results: a sheet is accepted only when two reads in a row agree exactly;
+  //      if they keep disagreeing, the majority of the last 5 reads decides. ----
+  let reads = [];
+  const sigOf = f => [f.roll, f.cls, f.group, f.set, f.subject, f.answers.join(',')].join('|');
+  const fieldsOf = r => ({ roll: r.roll.value, cls: r.cls, group: r.group, set: r.set, subject: r.subject.value, answers: r.answers.slice() });
+  function vote(list) {
+    const maj = a => { const c = {}; a.forEach(v => c[v] = (c[v] || 0) + 1); return Object.entries(c).sort((x, y) => y[1] - x[1])[0][0]; };
+    const pos = k => { const L = Math.max(...list.map(f => f[k].length)); let o = ''; for (let i = 0; i < L; i++) o += maj(list.map(f => f[k][i] || '?')); return o; };
+    return { roll: pos('roll'), subject: pos('subject'), cls: maj(list.map(f => f.cls)), group: maj(list.map(f => f.group)), set: maj(list.map(f => f.set)),
+      answers: list[0].answers.map((_, i) => maj(list.map(f => f.answers[i]))) };
+  }
+  function consensus(r) {
+    reads.push(fieldsOf(r)); const n = reads.length;
+    if (n >= 2 && sigOf(reads[n - 1]) === sigOf(reads[n - 2])) return reads[n - 1];
+    if (n >= 5) return vote(reads.slice(-5));
+    return null;
+  }
   const det = document.createElement('canvas'), full = document.createElement('canvas');
 
   function status(t) { el('scanStatus').textContent = t; }
@@ -60,7 +77,7 @@ const Scanner = (() => {
 
   async function start(o) {
     opts = o; el('scanner').hidden = false; el('scanExam').textContent = o.title || ''; el('scanCount').textContent = o.countText ? o.countText() : '';
-    el('scanCard').hidden = true; document.getElementById('toast').hidden = true; hist = []; needLost = false; cooldownUntil = 0;
+    el('scanCard').hidden = true; document.getElementById('toast').hidden = true; hist = []; reads = []; needLost = false; cooldownUntil = 0;
     status('ক্যামেরা চালু হচ্ছে…');
     Engine.warm();
     try {
@@ -102,35 +119,38 @@ const Scanner = (() => {
       const r = await Engine.detect(dctx.getImageData(0, 0, det.width, det.height));
       const pts = r.pts ? r.pts.map(p => [p[0] / sc, p[1] / sc]) : null;
       const now = performance.now();
+      const diag = Math.hypot(vw, vh);
       if (!pts) {
-        hist = []; drawOverlay(null);
+        drawOverlay(null);
         if (!lostSince) lostSince = now;
-        if (needLost && now - lostSince > 350) needLost = false;
+        if (now - lostSince > 300) { reads = []; if (needLost) needLost = false; }   // sheet taken away: ready for the next one
         if (!needLost && now > cooldownUntil) status('উত্তরপত্রটি ক্যামেরার সামনে ধরুন');
       } else {
-        // read at once — no waiting for steady frames. A blurred or unclear read just retries on the next frame;
-        // a read with half-filled-looking bubbles is accepted only when the next frame gives the same result.
         lostSince = 0;
-        drawOverlay(pts, '#22c55e');
-        if (needLost && now > cooldownUntil) needLost = false;      // same sheet kept in view: the app ignores it by signature
-        if (!needLost) {
-          status('পড়া হচ্ছে…');
+        // a different sheet slid into view without leaving the frame
+        if (needLost && acceptedPts && pts.reduce((m, p, i) => m + Math.hypot(p[0] - acceptedPts[i][0], p[1] - acceptedPts[i][1]), 0) / 4 > diag * 0.15) { needLost = false; reads = []; }
+        if (needLost) { drawOverlay(pts, '#22c55e'); status('✓ এই খাতা নেওয়া হয়েছে — সরিয়ে পরেরটা ধরুন'); }
+        else {
+          drawOverlay(pts, '#facc15');
+          status(reads.length ? 'মিলিয়ে দেখছি…' : 'পড়া হচ্ছে…');
           const img = fctx.getImageData(0, 0, vw, vh);
           const res = await Engine.read(img, pts);
           const r = res.result;
           if (!r || !r.ok) {
-            status(r && r.reason === 'bars' ? 'কাগজ সোজা করে ধরুন…' : 'আবার চেষ্টা হচ্ছে…');
+            status(r && r.reason === 'bars' ? 'খাতা সমান করে পুরোটা ফ্রেমে আনুন…' : 'আবার চেষ্টা হচ্ছে…');
           } else {
-            const sig = [r.roll.value, r.cls, r.group, r.set, r.answers.join('')].join('|');
-            if (r.ambiguous && sig !== pendSig) { pendSig = sig; status('আরেকবার মিলিয়ে দেখছি…'); }
-            else {
-              pendSig = '';
+            const f = consensus(r);
+            if (f) {
+              // the agreed result (majority if the reads differed) replaces this frame's values
+              r.roll.value = f.roll; r.cls = f.cls; r.group = f.group; r.set = f.set; r.subject.value = f.subject; r.answers = f.answers;
+              reads = [];
+              drawOverlay(pts, '#22c55e');
               const out = await opts.onRead(res);        // app decides: saved / ignored / closed
               if (out && out.close) { stop(); return; }
-              if (out && out.card) { showCard(out.card, out.cls || 'good', 2600); feedback(out.cls !== 'warn'); }
+              if (out && out.card) { showCard(out.card, out.cls || 'good', out.ms || 3200); feedback(out.cls !== 'warn'); }
               el('scanCount').textContent = opts.countText ? opts.countText() : '';
-              needLost = true; lostSince = 0; cooldownUntil = performance.now() + (out && out.ignored ? 500 : 900);
-              status(out && out.ignored ? 'পরের উত্তরপত্র ধরুন' : 'হয়েছে ✓  পরের উত্তরপত্র ধরুন');
+              needLost = true; acceptedPts = pts; lostSince = 0; cooldownUntil = performance.now() + 600;
+              status(out && out.ignored ? 'এই খাতা আগেই নেওয়া — পরেরটা ধরুন' : '✓ হয়েছে — পরের খাতা ধরুন');
             }
           }
         }
@@ -150,5 +170,6 @@ const Scanner = (() => {
       track.applyConstraints({ advanced: [{ torch }] }).catch(() => {}); el('torchBtn').classList.toggle('on', torch);
     };
   });
-  return { start, stop, pause, resume, showCard, status };
+  function rearm() { needLost = false; reads = []; }
+  return { start, stop, pause, resume, showCard, status, rearm };
 })();

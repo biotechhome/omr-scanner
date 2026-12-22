@@ -322,7 +322,7 @@
   }
 
   // ---------- main read ----------
-  const FILL = 0.45;
+  const FILL = 0.30;
 
   function read(img, tpl, opts) {
     opts = opts || {};
@@ -374,17 +374,29 @@
 
     // bubble fill ratio: dark fraction inside 0.75 r, relative to the local paper level
     let ambiguous = 0;
+    const inkRef = (() => {                       // red-channel level of the printed black squares
+      const v = [];
+      for (const k of ['TL', 'TR', 'BL', 'BR']) { const m = M[k]; for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) v.push(sample(m.cx + i * 0.6, m.cy + j * 0.6)); }
+      return percentile(v, 0.5);
+    })();
     function fill(o, r, region) {
       const q = correct(o.cx, o.cy, region), K = 10, rr = r * 0.75;
       const ring = [];
       for (let a = 0; a < 16; a++) { const ang = a * Math.PI / 8; ring.push(sample(q[0] + Math.cos(ang) * (r + 1.0), q[1] + Math.sin(ang) * (r + 1.0))); }
       const bg = Math.max(70, percentile(ring, 0.75));
+      // Two blur-proof measures: the MEAN darkness over the disk (0 = paper, 1 = as dark as the printed corner
+      // squares) and the PEAK darkness (90th percentile). Pen ink has a dark peak even when blurred; a faint grey or
+      // pencil smudge never does, so it is ignored steadily instead of flickering frame to frame.
+      const span = Math.max(30, bg - inkRef), hist = new Uint16Array(65);
       let n = 0, d = 0;
       for (let j = -rr; j <= rr; j += 1 / K) for (let i = -rr; i <= rr; i += 1 / K) {
         if (i * i + j * j > rr * rr) continue; n++;
-        if (sample(q[0] + i, q[1] + j) < bg * 0.6) d++;
+        let v = (bg - sample(q[0] + i, q[1] + j)) / span; v = v < 0 ? 0 : v > 1 ? 1 : v; d += v; hist[(v * 64) | 0]++;
       }
-      const f = d / n; if (f > 0.25 && f < 0.6) ambiguous++;   // half-filled look (blur / faint): app double-checks
+      let peak = 0;
+      for (let b = 0, c = 0, k = Math.floor(n * 0.9); b <= 64; b++) { c += hist[b]; if (c > k) { peak = b / 64; break; } }
+      if (peak < 0.55) d *= 0.3;                  // no real ink in this bubble
+      const f = d / n; if (f > 0.18 && f < 0.42) ambiguous++;   // half-filled look (blur / faint): app double-checks
       return f;
     }
     function pickCol(opts, r, region) {
