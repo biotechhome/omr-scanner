@@ -27,7 +27,7 @@ function imageDataToCanvas(o) {
 const Scanner = (() => {
   const el = (id) => document.getElementById(id);
   let stream = null, running = false, opts = null, busy = false, track = null, torch = false;
-  let hist = [], cooldownUntil = 0, lostSince = 0, needLost = false, cardTimer = null;
+  let hist = [], pendSig = '', cooldownUntil = 0, lostSince = 0, needLost = false, cardTimer = null;
   const det = document.createElement('canvas'), full = document.createElement('canvas');
 
   function status(t) { el('scanStatus').textContent = t; }
@@ -108,34 +108,36 @@ const Scanner = (() => {
         if (needLost && now - lostSince > 350) needLost = false;
         if (!needLost && now > cooldownUntil) status('উত্তরপত্রটি ক্যামেরার সামনে ধরুন');
       } else {
+        // read at once — no waiting for steady frames. A blurred or unclear read just retries on the next frame;
+        // a read with half-filled-looking bubbles is accepted only when the next frame gives the same result.
         lostSince = 0;
-        hist.push(pts); if (hist.length > 3) hist.shift();
-        const diag = Math.hypot(vw, vh);
-        const steady = hist.length === 3 && hist.every(h => h.every((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]) < diag * 0.012));
-        drawOverlay(pts, steady ? '#22c55e' : '#facc15');
-        if (needLost && now > cooldownUntil) needLost = false;      // same sheet kept in view: allow a re-read later
-        if (needLost) { /* waiting for the next sheet */ }
-        else if (!steady) status('স্থির করে ধরুন…');
-        else {
+        drawOverlay(pts, '#22c55e');
+        if (needLost && now > cooldownUntil) needLost = false;      // same sheet kept in view: the app ignores it by signature
+        if (!needLost) {
           status('পড়া হচ্ছে…');
           const img = fctx.getImageData(0, 0, vw, vh);
           const res = await Engine.read(img, pts);
-          if (!res.result || !res.result.ok) {
-            status(res.result && res.result.reason === 'bars' ? 'কাগজ সোজা করে ধরুন…' : 'আবার চেষ্টা হচ্ছে…');
+          const r = res.result;
+          if (!r || !r.ok) {
+            status(r && r.reason === 'bars' ? 'কাগজ সোজা করে ধরুন…' : 'আবার চেষ্টা হচ্ছে…');
           } else {
-            const out = await opts.onRead(res);        // app decides: saved / ignored / closed
-            hist = [];
-            if (out && out.close) { stop(); return; }
-            if (out && out.card) { showCard(out.card, out.cls || 'good', 2600); feedback(out.cls !== 'warn'); }
-            el('scanCount').textContent = opts.countText ? opts.countText() : '';
-            needLost = true; lostSince = 0; cooldownUntil = performance.now() + (out && out.ignored ? 700 : 1500);
-            status(out && out.ignored ? 'পরের উত্তরপত্র ধরুন' : 'হয়েছে ✓  পরের উত্তরপত্র ধরুন');
+            const sig = [r.roll.value, r.cls, r.group, r.set, r.answers.join('')].join('|');
+            if (r.ambiguous && sig !== pendSig) { pendSig = sig; status('আরেকবার মিলিয়ে দেখছি…'); }
+            else {
+              pendSig = '';
+              const out = await opts.onRead(res);        // app decides: saved / ignored / closed
+              if (out && out.close) { stop(); return; }
+              if (out && out.card) { showCard(out.card, out.cls || 'good', 2600); feedback(out.cls !== 'warn'); }
+              el('scanCount').textContent = opts.countText ? opts.countText() : '';
+              needLost = true; lostSince = 0; cooldownUntil = performance.now() + (out && out.ignored ? 500 : 900);
+              status(out && out.ignored ? 'পরের উত্তরপত্র ধরুন' : 'হয়েছে ✓  পরের উত্তরপত্র ধরুন');
+            }
           }
         }
       }
     } catch (e) { console.error(e); }
     busy = false;
-    setTimeout(loop, 60);
+    setTimeout(loop, 30);
   }
 
   function pause() { running = false; }

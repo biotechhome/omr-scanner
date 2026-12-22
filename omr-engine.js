@@ -169,11 +169,12 @@
   }
 
   // refine a marker centre at full resolution (Otsu inside a local window)
-  function refineMarker(g, p, rad) {
-    const x0 = Math.max(0, Math.round(p[0] - rad)), x1 = Math.min(g.w - 1, Math.round(p[0] + rad));
-    const y0 = Math.max(0, Math.round(p[1] - rad)), y1 = Math.min(g.h - 1, Math.round(p[1] + rad));
+  function refineMarker(img, p, rad) {
+    const x0 = Math.max(0, Math.round(p[0] - rad)), x1 = Math.min(img.width - 1, Math.round(p[0] + rad));
+    const y0 = Math.max(0, Math.round(p[1] - rad)), y1 = Math.min(img.height - 1, Math.round(p[1] + rad));
+    const win = lumaWindow(img, x0, y0, x1, y1), WW = x1 - x0 + 1, g = { w: WW, p: win };
     const hist = new Array(256).fill(0); let n = 0;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { hist[g.p[y * g.w + x]]++; n++; }
+    for (let i = 0; i < win.length; i++) { hist[win[i]]++; n++; }
     let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
     let sB = 0, wB = 0, best = 0, th = 100;
     for (let i = 0; i < 256; i++) {
@@ -182,7 +183,7 @@
       if (v > best) { best = v; th = i; }
     }
     const W = x1 - x0 + 1, H = y1 - y0 + 1, m = new Uint8Array(W * H);
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) m[(y - y0) * W + x - x0] = g.p[y * g.w + x] <= th ? 1 : 0;
+    for (let i = 0; i < win.length; i++) m[i] = win[i] <= th ? 1 : 0;
     const cs = components(m, W, H, 4);
     if (!cs.length) return p;
     let pick = null, bd = 1e9;
@@ -191,14 +192,20 @@
   }
 
   // ---------- sampling in sheet (mm) space ----------
-  function makeSampler(red, H) {
-    const { w, h, p } = red;
+  function makeSampler(img, H) {          // bilinear sample of the RED channel, read straight from RGBA
+    const w = img.width, h = img.height, p = img.data, w4 = w * 4;
+    const h0 = H[0], h1 = H[1], h2 = H[2], h3 = H[3], h4 = H[4], h5 = H[5], h6 = H[6], h7 = H[7], h8 = H[8];
     return function (xmm, ymm) {
-      const q = apply(H, xmm, ymm), x = q[0], y = q[1];
+      const iz = 1 / (h6 * xmm + h7 * ymm + h8), x = (h0 * xmm + h1 * ymm + h2) * iz, y = (h3 * xmm + h4 * ymm + h5) * iz;
       if (x < 0 || y < 0 || x >= w - 1 || y >= h - 1) return 255;
-      const xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, i = yi * w + xi;
-      return (p[i] * (1 - fx) + p[i + 1] * fx) * (1 - fy) + (p[i + w] * (1 - fx) + p[i + w + 1] * fx) * fy;
+      const xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, i = yi * w4 + xi * 4;
+      return (p[i] * (1 - fx) + p[i + 4] * fx) * (1 - fy) + (p[i + w4] * (1 - fx) + p[i + w4 + 4] * fx) * fy;
     };
+  }
+  function lumaWindow(img, x0, y0, x1, y1) {   // grey values of a small window only
+    const W = x1 - x0 + 1, out = new Uint8Array(W * (y1 - y0 + 1)), d = img.data, iw = img.width;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const k = (y * iw + x) * 4; out[(y - y0) * W + x - x0] = (d[k] * 77 + d[k + 1] * 150 + d[k + 2] * 29) >> 8; }
+    return out;
   }
   // raster of a mm rectangle at given resolution (px per mm)
   function raster(sample, x0, y0, wmm, hmm, k) {
@@ -206,7 +213,15 @@
     for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) a[j * W + i] = sample(x0 + (i + 0.5) / k, y0 + (j + 0.5) / k);
     return { W, H: Hh, a };
   }
-  function percentile(arr, q) { const s = Array.from(arr).sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; }
+  function percentile(arr, q) {
+    const n = arr.length;
+    if (n < 64) { const s = Array.from(arr).sort((a, b) => a - b); return s[Math.min(n - 1, Math.floor(q * n))]; }
+    const h = new Uint32Array(256);                       // grey levels 0..255: histogram instead of sorting
+    for (let i = 0; i < n; i++) { const v = arr[i] | 0; h[v < 0 ? 0 : v > 255 ? 255 : v]++; }
+    const k = Math.min(n - 1, Math.floor(q * n)); let c = 0;
+    for (let v = 0; v < 256; v++) { c += h[v]; if (c > k) return v; }
+    return 255;
+  }
 
   // ---------- timing bars ----------
   function findBar(sample, bar, size, pred) {
@@ -314,9 +329,8 @@
     const t0 = Date.now();
     let pts = opts.corners || findMarkers(img);
     if (!pts) return { ok: false, reason: 'markers' };
-    const gray = toGray(img), red = toGray(img, 0);
     const span = dist(pts[0], pts[2]);
-    pts = pts.map(p => refineMarker(gray, p, span * 0.03));
+    pts = pts.map(p => refineMarker(img, p, span * 0.03));
 
     const M = tpl.markers, dstMM = [[M.TL.cx, M.TL.cy], [M.TR.cx, M.TR.cy], [M.BR.cx, M.BR.cy], [M.BL.cx, M.BL.cy]];
     // try the two rotations where the first edge is a long edge, pick by timing-bar darkness
@@ -325,7 +339,7 @@
       const P = [0, 1, 2, 3].map(i => pts[(i + r) % 4]);
       if (dist(P[0], P[1]) < dist(P[1], P[2])) continue;
       const H = homography(dstMM, P); if (!H) continue;
-      const smp = makeSampler(red, H);
+      const smp = makeSampler(img, H);
       let dark = 0, light = 0;
       for (const b of tpl.timing.answers_left.concat(tpl.timing.answers_right)) {
         dark += smp(b.cx, b.cy);
@@ -335,7 +349,7 @@
       if (!best || score > best.score) best = { score, H, P };
     }
     if (!best || best.score <= 0) return { ok: false, reason: 'orientation' };
-    const H = best.H, sample = makeSampler(red, H);
+    const H = best.H, sample = makeSampler(img, H);
 
     // local displacement field from timing bars
     const tb = trackBars(sample, tpl.timing, M);
@@ -359,6 +373,7 @@
     const correctedSampler = (region) => (x, y) => { const q = correct(x, y, region); return sample(q[0], q[1]); };
 
     // bubble fill ratio: dark fraction inside 0.75 r, relative to the local paper level
+    let ambiguous = 0;
     function fill(o, r, region) {
       const q = correct(o.cx, o.cy, region), K = 10, rr = r * 0.75;
       const ring = [];
@@ -369,7 +384,8 @@
         if (i * i + j * j > rr * rr) continue; n++;
         if (sample(q[0] + i, q[1] + j) < bg * 0.6) d++;
       }
-      return d / n;
+      const f = d / n; if (f > 0.25 && f < 0.6) ambiguous++;   // half-filled look (blur / faint): app double-checks
+      return f;
     }
     function pickCol(opts, r, region) {
       const sc = opts.map(o => fill(o, r, region));
@@ -413,7 +429,7 @@
       return p.on.length === 1 ? String(col[p.on[0]].value) : (p.on.length ? '*' : '');
     }
     out.set = choice('set_code'); out.group = choice('group'); out.cls = choice('class');
-    out.barsMissed = tb.missed;
+    out.barsMissed = tb.missed; out.ambiguous = ambiguous;
     out.H = H; out.corners = best.P;
     out.ms = Date.now() - t0;
     return out;
