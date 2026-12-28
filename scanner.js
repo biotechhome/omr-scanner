@@ -28,9 +28,11 @@ const Scanner = (() => {
   const el = (id) => document.getElementById(id);
   let stream = null, running = false, opts = null, busy = false, track = null, torch = false;
   let hist = [], cooldownUntil = 0, lostSince = 0, needLost = false, cardTimer = null, acceptedPts = null;
+  let acceptedKey = '', peek = [], lastPeek = 0;   // which student was taken; checks made while locked
   // ---- steady results: a sheet is accepted only when two reads in a row agree exactly;
   //      if they keep disagreeing, the majority of the last 5 reads decides. ----
   let reads = [];
+  const keyOf = f => [f.roll, f.cls, f.group].join('|');   // one student
   const sigOf = f => [f.roll, f.cls, f.group, f.set, f.subject, f.answers.join(',')].join('|');
   const fieldsOf = r => ({ roll: r.roll.value, cls: r.cls, group: r.group, set: r.set, subject: r.subject.value, answers: r.answers.slice() });
   function vote(list) {
@@ -129,7 +131,21 @@ const Scanner = (() => {
         lostSince = 0;
         // a different sheet slid into view without leaving the frame
         if (needLost && acceptedPts && pts.reduce((m, p, i) => m + Math.hypot(p[0] - acceptedPts[i][0], p[1] - acceptedPts[i][1]), 0) / 4 > diag * 0.15) { needLost = false; reads = []; }
-        if (needLost) { drawOverlay(pts, '#22c55e'); status('✓ এই খাতা নেওয়া হয়েছে — সরিয়ে পরেরটা ধরুন'); }
+        if (needLost) {
+          drawOverlay(pts, '#22c55e'); status('✓ এই খাতা নেওয়া হয়েছে — সরিয়ে পরেরটা ধরুন');
+          // the next sheet can land in the same place without the camera ever losing the markers
+          // (top sheet of a pile taken away, sheets swapped quickly): keep looking at what is in view;
+          // two reads in a row of another student unlock the scanner for that sheet
+          if (now - lastPeek > 150) {
+            lastPeek = now;
+            const pr = (await Engine.read(fctx.getImageData(0, 0, vw, vh), pts)).result;
+            if (pr && pr.ok) {
+              const k = keyOf(fieldsOf(pr));
+              if (k !== acceptedKey) { peek.push(k); if (peek.length >= 2 && peek[peek.length - 1] === peek[peek.length - 2]) { needLost = false; reads = []; peek = []; } }
+              else peek = [];
+            }
+          }
+        }
         else {
           drawOverlay(pts, '#facc15');
           status(reads.length ? 'মিলিয়ে দেখছি…' : 'পড়া হচ্ছে…');
@@ -149,7 +165,7 @@ const Scanner = (() => {
               if (out && out.close) { stop(); return; }
               if (out && out.card) { showCard(out.card, out.cls || 'good', out.ms || 3200); feedback(out.cls !== 'warn'); }
               el('scanCount').textContent = opts.countText ? opts.countText() : '';
-              needLost = true; acceptedPts = pts; lostSince = 0; cooldownUntil = performance.now() + 600;
+              needLost = true; acceptedPts = pts; acceptedKey = keyOf(f); peek = []; lostSince = 0; cooldownUntil = performance.now() + 600;
               status(out && out.ignored ? 'এই খাতা আগেই নেওয়া — পরেরটা ধরুন' : '✓ হয়েছে — পরের খাতা ধরুন');
             }
           }
@@ -170,6 +186,6 @@ const Scanner = (() => {
       track.applyConstraints({ advanced: [{ torch }] }).catch(() => {}); el('torchBtn').classList.toggle('on', torch);
     };
   });
-  function rearm() { needLost = false; reads = []; }
+  function rearm() { needLost = false; reads = []; peek = []; acceptedKey = ''; }
   return { start, stop, pause, resume, showCard, status, rearm };
 })();
